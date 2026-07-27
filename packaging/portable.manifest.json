@@ -1,0 +1,19 @@
+{
+	"product": "Illumio Operations Console",
+  "productVersion": "1.0.0",
+  "workloaderVersion": "12.1.9",
+  "architecture": "windows-x64",
+  "wailsVersion": "2.13.0",
+  "webView2": {
+    "distribution": "Fixed Version",
+    "version": "150.0.4078.99",
+    "architecture": "x64",
+    "cabSha256": "2E69CDC3D304441562C7C2A8C21948C3B8E69DC7629D912EF853E41147220BDA",
+    "executableSha256": "5453D483F34635062EFA0AC43BE98FFB62A10542821361AE3A759DDD96629430",
+    "cabSigner": "Microsoft Corporation",
+    "downloadUrl": "https://msedge.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/1c394b0d-2689-4d8b-af57-2f2018abccf6/Microsoft.WebView2.FixedVersionRuntime.150.0.4078.99.x64.cab"
+  },
+  "portableDataDirectory": "data",
+  "signed": false,
+  "buildDate": "2026-07-25"
+}

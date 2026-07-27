@@ -1,0 +1,32 @@
+BUILDING ILLUMIO OPERATIONS CONSOLE
+===================================
+
+Prerequisites:
+  - Windows 10 or 11 x64
+  - Go 1.25.0 or later (required by Wails v2.13.0)
+  - Node.js and npm
+  - Network access for first-time dependency download
+  - Microsoft WebView2 Fixed Version Runtime x64 extracted locally
+
+Run validation from the repository root:
+
+  go test ./...
+  cd frontend
+  npm.cmd test
+  npm.cmd run build
+  cd ..
+
+Build the Wails release executable:
+
+  go run github.com/wailsapp/wails/v2/cmd/wails build -clean -trimpath `
+    -o IllumioOperationsConsole.exe
+
+Create the complete portable bundle:
+
+  powershell -ExecutionPolicy Bypass -File .\build\release.ps1 `
+    -RuntimeSource ".\.downloads\WebView2Extract\Microsoft.WebView2.FixedVersionRuntime.150.0.4078.99.x64"
+
+The release helper bundles WebView2, creates the portable data layout, gathers
+dependency license files, generates SHA-256 checksums, and writes:
+
+  release\Illumio-Operations-Console-1.0.0-windows-x64.zip

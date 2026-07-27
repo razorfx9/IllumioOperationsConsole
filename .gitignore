@@ -1,33 +1,30 @@
-# OS/editor noise
-.DS_Store
-Thumbs.db
-*.swp
-*.swo
-.idea/
-.vscode/
-
-# Go build/test caches
+workloader
+dist/
+*.code-workspace
+*.DS_store
+*.log
+*.csv
+!illumio-templates/*.csv
+!workloader-identifier-default.csv
+!*parser-table.csv*
+.vscode/*
+*.yaml
+*.zip
+version_notes
+cmd/virtualserviceimport/*
+templates/*
+jds*
+tmp*
 .gocache/
 .gomodcache/
-coverage.out
-*.test
-
-# Local runtime/secrets/state
-config.json
-HANDOFF.md
-rolling_state.json
-blocked_daily_history.json
-blocked_port_daily_history.json
-ven_daily_history.json
-alert_state.json
-
-# Local data dir (if used under project root)
-.illumio-monitoring-dashboard/
-
-# Built binaries/artifacts
-illumio-dash
-illumio-dashboard.exe
-illumio-dashboard-linux-amd64
-illumio-dashboard-mac-intel
-illumio-dashboard-mac-arm
-build/
+.cache/
+.tools/
+.downloads/
+.smoke/
+frontend/node_modules/
+frontend/dist/
+build/bin/
+build/runtime/
+build/release-package/
+release/
+wailsjs/

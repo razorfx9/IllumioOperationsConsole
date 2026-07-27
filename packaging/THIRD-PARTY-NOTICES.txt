@@ -1,0 +1,52 @@
+THIRD-PARTY NOTICES
+Illumio Operations Console 1.0.0
+============================================================
+
+Workloader 12.1.9
+  Copyright the Workloader contributors.
+  Licensed under Apache License 2.0. The source baseline supplies the desktop
+  foundation and command implementations. See LICENSES\Illumio-Operations-
+  Console-Apache-2.0.txt and PROVENANCE.md in the source distribution.
+
+Illumio Monitoring Dashboard v1.2.11
+  Copyright the Illumio Monitoring Dashboard contributors.
+  Source: https://github.com/ModularDevLabs/IllumioMonitoringDashboard
+  Imported baseline: 6b9db571e941953476381511d3d6842dd6a8bffd.
+  Incorporated and redistributed under the project owner's stated authority;
+  see PROVENANCE.md in the source distribution.
+
+Wails v2.13.0
+  Copyright Lea Anthony and Wails contributors.
+  Licensed under the MIT License: https://github.com/wailsapp/wails
+
+modernc.org/sqlite and SQLite
+  The pure-Go SQLite driver is licensed under BSD-3-Clause. SQLite itself is
+  in the public domain. Sources: https://modernc.org/sqlite and
+  https://sqlite.org/copyright.html
+
+React and React DOM 18.3.1
+  Copyright Meta Platforms, Inc. and affiliates. Licensed under the MIT
+  License: https://github.com/facebook/react
+
+Chart.js 4.4.9 and react-chartjs-2 5.3.0
+  Licensed under the MIT License. Charts are bundled in the application;
+  no CDN is used. Sources: https://www.chartjs.org and
+  https://github.com/reactchartjs/react-chartjs-2
+
+Vite 6.4.3 and related frontend build dependencies
+  Copyright Vite contributors. Licensed under the MIT License:
+  https://github.com/vitejs/vite
+
+Microsoft Edge WebView2 Fixed Version Runtime 150.0.4078.99 x64
+  Copyright Microsoft Corporation. Redistributed under Microsoft's WebView2
+  terms. The bundled runtime includes Chromium and other open-source software;
+  its included show_third_party_software_licenses.bat displays those notices.
+
+Go and JavaScript dependencies
+  Additional libraries are named in go.mod, go.sum, frontend\package.json,
+  and frontend\package-lock.json. Release builds collect available dependency
+  license files beneath LICENSES\go and LICENSES\npm. Those licenses govern
+  their respective components.
+
+Illumio and related marks are the property of their respective owners. This
+project is not an official Illumio product unless explicitly stated by Illumio.

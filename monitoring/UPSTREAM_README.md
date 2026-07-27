@@ -1,0 +1,654 @@
+# Illumio Monitoring Dashboard
+
+A standalone Go dashboard for Illumio PCE health and security metrics.
+
+This fork is an experiment for rolling-window collection behavior:
+
+- First successful cycle: pulls a 24-hour baseline.
+- Subsequent cycles (every 5 minutes): pull only the last 5 minutes and keep a rolling view.
+
+It serves a web UI on port `18443` by default, with configurable bind/public URL settings for network hosting.
+
+## Features
+
+- VEN health visibility:
+  - Warning-state workloads
+  - Error-state workloads
+  - VEN health is collected from paginated `/vens?health=warning` and `/vens?health=error` API calls
+  - No fixed page cap; pagination continues until no more rows, with a per-query timeout safeguard
+  - VEN warning/error trend charts now include moving-average overlays and anomaly detection (using configured MA window and anomaly threshold)
+- Workload inventory:
+  - Total workloads
+  - Enforcement mode breakdown for managed workloads (`idle`, `visibility_only`, `selective`, `full`)
+  - Unmanaged workload count
+- Tampering monitoring:
+  - Unique tampered VEN/workload names with `agent.tampering` events (last 24h)
+  - Event counts in 5m/24h windows are deduped by stable event signature before trend aggregation
+  - Daily tampering chart uses deduped today-so-far workload set input and retains max-only daily behavior
+  - Deduped names for drilldown
+  - Tampering trend charts include moving-average overlays and anomaly detection (24h/5m series)
+- Blocked traffic analytics:
+  - Configurable targets (labels and/or label groups)
+- Configurable source exclusions (can be empty)
+  - Async traffic flow query support
+  - Global adaptive API token-bucket limiter (default `450 RPM`) across all PCE requests
+  - Dynamic `429` handling (`Retry-After` + adaptive throttle-down/recovery)
+  - Cycle-aware blocked-query scheduling with deadline pressure handling in each 5-minute cycle
+  - Graceful degradation tiers under API pressure:
+    - Tier 1: blocked totals preserved
+    - Tier 2: blocked `port/proto` enrichment deferred first
+    - Tier 3: blocked hostname enrichment deferred next
+  - 5-minute blocked queries can reuse shared async results for both count and port/proto aggregation
+  - Daily blocked history is accumulated from 5-minute deltas (counts and ports), reducing separate daily snapshot query pressure
+  - Counts combine blocked source + blocked destination queries per target
+  - Uses `max_results: 200000` for blocked traffic queries
+  - Partial-success handling (green + warning badge)
+  - Configurable moving-average/anomaly detection for blocked 5m trends:
+    - `blocked_ma_window` (default `12`)
+    - `blocked_anomaly_pct` (default `50`)
+    - `blocked_anomaly_baseline`: `5m` or `daily`
+    - `blocked_anomaly_days` (daily baseline window, default `7`)
+    - `blocked_anomaly_min_coverage_pct` (warmup suppression threshold, default `70`)
+  - Dashboard target tiles flag anomalous targets when latest 5m value exceeds moving average threshold
+- Webhook notifications:
+  - Optional webhook for anomaly trigger/resolved events with provider formats:
+    - `generic` (raw JSON event payload)
+    - `slack` (Incoming Webhook `text` payload)
+    - `teams` (MessageCard payload)
+  - Optional separate daily-summary webhook for blocked end-of-day reconcile output (blocked data only)
+  - Configurable in UI or `config.json`
+  - Test webhook button in `/settings`
+  - Dedicated UI page: `/settings`
+- Drilldown pages:
+  - VEN warnings/errors
+  - Each enforcement mode (including unmanaged workloads) with 24h trend lines
+  - Tampering deduped workloads
+- UI target management:
+  - Add/remove/edit blocked-traffic targets in `/settings`
+  - Save targets directly to `config.json`
+  - Trigger immediate refresh from UI
+- Reporting exports:
+  - CSV export (`/api/export/report.csv`) for Excel
+  - Print-friendly report page (`/report`) with summary + trend charts for PDF export
+  - Trend view (`/trends`) reuses report layout and auto-refreshes every 5 minutes
+  - Collapsible anomaly outcomes section in report/trends with active + transition counts
+  - Blocked traffic trends grouped by target in collapsible sections
+  - Enforcement mode trends grouped in a collapsible section
+- Operational confidence:
+  - Dashboard pipeline strip includes an SLO confidence badge (`HIGH`/`MEDIUM`/`LOW`/`UNKNOWN`)
+- Theme:
+  - Light/dark mode toggle in dashboard, drilldown, and report views
+  - Shared UI helpers embedded from `/static/ui-common.js`
+- Durable cross-version state:
+  - State files are stored in a shared data directory so new fork/binary versions can reuse history.
+- Storage backend options:
+    - `sqlite` (default): single `metrics.db` file for history/state
+    - `json`: JSON files
+  - SQLite mode supports one-time import from legacy JSON files when DB sections are empty.
+
+## Binaries
+
+Cross-platform binaries are produced in the project root:
+
+- `illumio-dashboard-linux-amd64`
+- `illumio-dashboard.exe`
+- `illumio-dashboard-mac-intel`
+- `illumio-dashboard-mac-arm`
+
+## Quick Start
+
+1. Run your platform binary.
+2. Enter PCE URL, API key, API secret, and optional org ID.
+3. Save config when prompted.
+4. Open `http://localhost:18443`.
+5. Go to `/settings` to configure traffic targets, retention, and optional alerting.
+
+## Network Hosting Walkthrough
+
+This project supports two deployment modes:
+- Convenience mode (lab/internal only): bind directly on a network address (for example `0.0.0.0:18443`).
+- Secure mode (recommended for production): bind app to localhost only and publish through an authenticated HTTPS reverse proxy.
+
+1. Set `bind_address` to a network listener, for example `0.0.0.0:18443`.
+2. Set `public_base_url` to a reachable host URL used in generated links, for example `https://illumio-dashboard.internal`.
+3. Restart the binary so listener changes apply.
+4. Open firewall/security-group access for the listen port.
+5. Optionally place behind a reverse proxy with TLS termination.
+
+### HTTPS Example (Reverse Proxy)
+
+Use this pattern when you want users to browse `https://illumiodashboard.local`:
+
+1. Dashboard app:
+- `bind_address`: `127.0.0.1:18443`
+- `public_base_url`: `https://illumiodashboard.local`
+
+2. Name resolution:
+- DNS record or hosts file maps `illumiodashboard.local` to the host IP.
+
+3. Reverse proxy terminates TLS on `:443` and forwards to `127.0.0.1:18443`.
+
+Security requirement for production:
+- Do not expose `:18443` directly when using this pattern.
+- Keep the dashboard listener on localhost (`127.0.0.1:18443`) and expose only the reverse proxy listener (`:443`).
+- Enforce authentication at the proxy (Basic auth, SSO/OIDC, mTLS, or equivalent).
+- State-changing API routes (`POST/PUT/PATCH/DELETE`) enforce browser-origin checks using `Origin`/`Referer` against the dashboard host/public URL.
+
+Nginx example:
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name illumiodashboard.local;
+
+    ssl_certificate     /etc/ssl/certs/illumiodashboard.crt;
+    ssl_certificate_key /etc/ssl/private/illumiodashboard.key;
+
+    location / {
+        proxy_pass http://127.0.0.1:18443;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto https;
+    }
+}
+```
+
+Caddy example:
+
+```caddy
+illumiodashboard.local {
+    reverse_proxy 127.0.0.1:18443
+}
+```
+
+## Rollback
+
+- Stable baseline directory: `/home/ted/Codex/IllumioDashboard`
+- Experimental rolling directory: `/home/ted/Codex/IllumioDashboard-rolling`
+- UI hardening fork: `/home/ted/Codex/IllumioDashboard-rolling-uihardening`
+- UI hardening v2 fork: `/home/ted/Codex/IllumioDashboard-rolling-uihardening-v2`
+
+To roll back, run binaries from the stable directory and ignore/remove this fork.
+
+## Configuration
+
+Configuration is stored in `config.json`.
+Runtime state is stored in a shared data directory:
+- default: `$HOME/.illumio-monitoring-dashboard`
+- override: `ILLUMIO_DASH_DATA_DIR`
+- optional config override: `data_dir` in `config.json`
+
+### Required fields
+
+```json
+{
+  "pce_url": "https://your-pce:8443",
+  "api_key": "api_key_id",
+  "api_secret": "api_secret",
+  "org_id": "1",
+  "timezone": "America/Chicago",
+  "bind_address": "0.0.0.0:18443",
+  "public_base_url": "https://illumio-dashboard.internal",
+  "data_dir": "/path/to/shared/state",
+  "history_days": 365,
+  "api_max_rpm": 450,
+  "blocked_port_daily_enabled": true,
+  "blocked_port_store_backend": "sqlite",
+  "blocked_rolling_dedupe_backend": "sqlite",
+  "rules_metrics_enabled": false,
+  "diagnostics_enabled": false,
+  "blocked_ma_window": 12,
+  "blocked_anomaly_pct": 50,
+  "blocked_alert_min_latest": 0,
+  "blocked_anomaly_baseline": "daily",
+  "blocked_anomaly_days": 7,
+  "blocked_anomaly_min_coverage_pct": 70,
+  "ven_ma_window": 12,
+  "ven_anomaly_pct": 50,
+  "ven_anomaly_baseline": "5m",
+  "ven_anomaly_days": 7,
+  "ven_anomaly_min_coverage_pct": 70,
+  "tampering_ma_window": 12,
+  "tampering_anomaly_pct": 50,
+  "tampering_anomaly_baseline": "daily",
+  "tampering_anomaly_days": 7,
+  "tampering_anomaly_min_coverage_pct": 70,
+  "tampering_daily_anomaly_pct": 50,
+  "webhook_enabled": false,
+  "webhook_provider": "generic",
+  "webhook_url": "https://hooks.example.com/...",
+  "daily_summary_webhook_enabled": false,
+  "daily_summary_webhook_provider": "generic",
+  "daily_summary_webhook_url": "https://hooks.example.com/..."
+}
+```
+
+### Configuration Reference
+
+| Key | Purpose | Default | Notes |
+|---|---|---|---|
+| `pce_url` | Illumio PCE base URL | none | Required |
+| `api_key` | PCE API key ID | none | Required |
+| `api_secret` | PCE API secret | none | Required |
+| `org_id` | PCE org ID | `1` | String in config |
+| `timezone` | Timezone used for daily buckets/charts | server local time | IANA zone (for example `America/Chicago`); empty uses server local |
+| `bind_address` | HTTP listen address | `:18443` | Restart required after change |
+| `public_base_url` | External URL used in generated links/webhooks | `http://localhost:18443` | No trailing slash needed |
+| `data_dir` | Shared state directory | `$HOME/.illumio-monitoring-dashboard` | Override via env `ILLUMIO_DASH_DATA_DIR` |
+| `history_days` | Retention days for daily history files | `365` | Range `1..3650` |
+| `api_max_rpm` | Global API request budget cap (requests/minute) | `450` | Range `120..490`; applies to all outbound PCE API calls |
+| `blocked_port_daily_enabled` | Enable daily blocked `port/proto` aggregation | `true` | Controls blocked target drilldown blocked-ports table and daily port history collection |
+| `blocked_port_store_backend` | History/state backend | `sqlite` | `sqlite` or `json`; when `sqlite`, persisted history/state is stored in `metrics.db` |
+| `blocked_rolling_dedupe_backend` | 24h blocked 5m rolling dedupe backend | `sqlite` | `sqlite` (recommended) or `memory`; controls unique-flow dedupe state used by 24h blocked rolling charts |
+| `blocked_host_metrics_enabled` | Enable blocked hostname inbound/outbound aggregation | `false` | When enabled, stores per-host blocked counts for blocked target drilldown tables |
+| `blocked_host_retention_mode` | Hostname retention mode | `rolling_24h_plus_daily` | `rolling_24h_only` keeps only 24h 5m snapshots; `rolling_24h_plus_daily` keeps 24h + daily host rollups; `daily_only` keeps daily host rollups only |
+| `rules_metrics_enabled` | Enable daily policy growth collection (rulesets/rules) | `false` | When enabled, collector runs one policy-count query per day and Trend View shows Policy Growth daily charts. Data appears after the next collector cycle or immediately after `Refresh Now`. |
+| `diagnostics_enabled` | Enable diagnostics endpoint | `false` | When `true`, enables `GET /api/diagnostics/perf` for troubleshooting |
+| `blocked_ma_window` | Global 5m moving-average window points | `12` | Range `2..288` |
+| `blocked_anomaly_pct` | Global blocked anomaly threshold percent | `50` | Range `1..10000` |
+| `blocked_alert_min_latest` | Global minimum latest 5m blocked value required to trigger blocked anomaly alerts | `0` | Range `0..1000000`; `0` disables floor |
+| `blocked_anomaly_baseline` | Baseline source for blocked anomaly detection | `5m` | `5m` compares latest 5m to 5m MA; `daily` compares latest 5m to N-day baseline |
+| `blocked_anomaly_days` | Daily baseline lookback days (when baseline=`daily`) | `7` | Range `1..3650`; averages last N daily totals, then compares latest 5m value vs that daily baseline |
+| `blocked_anomaly_min_coverage_pct` | Minimum daily baseline coverage before anomaly alerts are allowed | `70` | Range `1..100`; lower coverage stays in warmup/suppressed state |
+| `ven_ma_window` | VEN warning/error MA window points | blocked MA fallback | Range `2..288` |
+| `ven_anomaly_pct` | VEN warning/error anomaly threshold percent | blocked threshold fallback | Range `1..10000` |
+| `ven_anomaly_baseline` | VEN anomaly baseline source | `5m` | `5m` compares latest 5m to 5m MA; `daily` compares latest 5m to N-day baseline |
+| `ven_anomaly_days` | VEN daily baseline lookback days (when baseline=`daily`) | blocked days fallback | Range `1..3650` |
+| `ven_anomaly_min_coverage_pct` | VEN minimum daily baseline coverage before anomaly checks | blocked min coverage fallback | Range `1..100` |
+| `tampering_ma_window` | Tampering MA window points | blocked MA fallback | Range `2..288` |
+| `tampering_anomaly_pct` | Tampering anomaly threshold percent | blocked threshold fallback | Range `1..10000` |
+| `tampering_anomaly_baseline` | Tampering anomaly baseline source | `daily` | `5m` compares latest 5m to 5m MA; `daily` compares latest 5m to N-day baseline |
+| `tampering_anomaly_days` | Tampering daily baseline lookback days (when baseline=`daily`) | blocked days fallback | Range `1..3650` |
+| `tampering_anomaly_min_coverage_pct` | Tampering minimum daily baseline coverage before anomaly checks | blocked min coverage fallback | Range `1..100` |
+| `tampering_daily_anomaly_pct` | Tampering threshold when baseline=`daily` | tampering anomaly fallback | Range `1..10000` |
+| `traffic_targets[]` | Blocked traffic targets | built-in defaults | Each item has `name`, `kind`, optional per-target MA/anomaly overrides, and blocked alert controls |
+| `traffic_source_exclusions[]` | Source exclusions for blocked queries | empty | Each item has `name`, `kind`; field can be cleared to disable exclusions |
+| `webhook_enabled` | Enable webhook alert sends | `false` | Requires valid `webhook_url` |
+| `webhook_url` | Webhook endpoint | empty | Used for alert transitions + test webhook |
+| `webhook_provider` | Payload format | `generic` | `generic`, `slack`, `teams` |
+| `webhook_slack_channel` | Optional Slack channel override | empty | Some endpoints ignore override |
+| `webhook_slack_username` | Optional Slack username override | empty | Some endpoints ignore override |
+| `webhook_slack_icon_emoji` | Optional Slack emoji override | empty | Some endpoints ignore override |
+| `webhook_teams_title_prefix` | Optional Teams title prefix | empty | Added to MessageCard title |
+| `daily_summary_webhook_enabled` | Enable blocked daily reconcile summary webhook | `false` | Requires valid `daily_summary_webhook_url` |
+| `daily_summary_webhook_url` | Daily summary webhook endpoint | empty | Separate destination from anomaly webhook |
+| `daily_summary_webhook_provider` | Daily summary payload format | `generic` | `generic`, `slack`, `teams` |
+| `daily_summary_webhook_slack_channel` | Optional Slack channel override | empty | For daily summary webhook |
+| `daily_summary_webhook_slack_username` | Optional Slack username override | empty | For daily summary webhook |
+| `daily_summary_webhook_slack_icon_emoji` | Optional Slack emoji override | empty | For daily summary webhook |
+| `daily_summary_webhook_teams_title_prefix` | Optional Teams title prefix | empty | For daily summary webhook |
+
+### Storage Growth Estimates (Rough)
+
+These are planning estimates for SQLite state growth and vary by traffic cardinality, host churn, and naming entropy.
+
+| Feature | Rough growth estimate |
+|---|---|
+| `rules_metrics_enabled` | Daily totals + per-ruleset daily counts: ~`rulesets * days * 40-100 bytes` (for example ~7-18 MB/year for 500 rulesets) |
+| `blocked_port_daily_enabled` | ~0.1-1.0 MB/year per target (typical port cardinality) |
+| `blocked_host_metrics_enabled` + `daily_only` | ~40-90 bytes per host/day -> ~0.4-0.9 GB/year per 10k hosts per target |
+| `blocked_host_metrics_enabled` + `rolling_24h_only` | ~15-30 bytes per host/5m snapshot over rolling 24h window -> ~1.3-2.6 GB/year-equivalent per 10k hosts per target |
+| `blocked_host_metrics_enabled` + `rolling_24h_plus_daily` | Combined effect of the above -> ~1.7-3.5 GB/year-equivalent per 10k hosts per target |
+
+Practical sizing formula:
+- `daily_only`: `hosts * days * 40-90 bytes`
+- `rolling_24h_only`: `hosts * 288 snapshots * 15-30 bytes` steady-state footprint
+- multiply by number of targets that retain host rows
+
+### Resource Sizing (Rough)
+
+| Deployment size | Suggested compute | Suggested storage |
+|---|---|---|
+| Small (<=1k workloads, <=3 targets, host metrics off) | 1 vCPU, 1-2 GB RAM | 2-5 GB disk |
+| Medium (1k-10k workloads, <=8 targets, host metrics daily-only) | 2 vCPU, 4 GB RAM | 10-30 GB disk |
+| Large (10k+ workloads, many targets, host metrics rolling+daily) | 4 vCPU, 8+ GB RAM | 50+ GB disk |
+
+Guidance:
+- If API latency is high or reconciliation is used often, prefer the next tier up.
+- If `blocked_host_metrics_enabled` is on for many targets, disk growth is the primary limiter.
+
+### Optional traffic target configuration
+
+`traffic_targets` defines blocked-traffic targets shown in UI and chart.
+
+```json
+{
+  "traffic_targets": [
+    { "name": "LG-E-PROD-ENVS", "kind": "label_group", "blocked_ma_window": 12, "blocked_anomaly_pct": 50, "blocked_alert_enabled": true, "blocked_alert_min_latest": 0 },
+    { "name": "LG-E-NONPROD-ENVS", "kind": "label_group" },
+    { "name": "E-WEB", "kind": "label" },
+    { "name": "SOME-NAME", "kind": "auto" }
+  ]
+}
+```
+
+Optional source exclusions (leave empty to disable exclusions):
+
+```json
+{
+  "traffic_source_exclusions": [
+    { "name": "LG-SCANNERS", "kind": "auto" }
+  ]
+}
+```
+
+`kind` values:
+
+- `label_group`: resolve only as label group
+- `label`: resolve only as label
+- `auto`: try label first, then label group
+- `all`: run environment-wide blocked query with blank source/destination filters (name optional; defaults to `ALL-BLOCKED-TRAFFIC`)
+- Multi-label target: use comma-separated names in one target (for example `A-Daily, E-Production`) to match flows scoped by all listed labels.
+
+Optional per-target blocked anomaly overrides:
+- `blocked_ma_window`: MA window points for this target only (2-288)
+- `blocked_anomaly_pct`: anomaly threshold percent for this target only (1-10000)
+- `blocked_alert_enabled`: set `false` to disable blocked anomaly alerts for this target
+- `blocked_alert_min_latest`: per-target minimum latest 5m blocked value required to alert (`0` inherits global `blocked_alert_min_latest`)
+- If omitted, global blocked anomaly settings are used.
+
+If `traffic_targets` is omitted, defaults are used:
+
+- `LG-E-PROD-ENVS`
+- `LG-E-NONPROD-ENVS`
+
+`history_days` controls how many days of daily blocked totals (and blocked port daily aggregates) are retained on disk.
+
+- default: `365`
+- valid range: `1` to `3650`
+
+## UI Guide
+
+### Data Pipeline Status
+
+- Green dot: successful data retrieval
+- Red dot: data retrieval failed
+- Green with `!`: partial success (for blocked traffic, some targets succeeded and some failed)
+
+### Drilldowns
+
+Click these cards/badges to open detailed lists:
+
+- VEN Warnings
+- VEN Errors
+- Suspended VENs (status-based)
+- Enforcement mode blocks (Idle/Visibility/Selective/Full)
+- Tampered VENs (deduped VEN/workload names)
+- Any blocked traffic target tile (5-minute line trend for that environment/target)
+- VEN warning/error/suspended drilldowns also show a 24h trend line (while keeping workload name lists)
+  - VEN warning/error/suspended drilldowns include toggle:
+    - `24h (5m)` recent trend
+    - `Daily` retained trend (bounded by `history_days`)
+  - Enforcement mode drilldowns include toggle:
+    - `24h (5m)` recent trend
+    - `Daily` retained trend (bounded by `history_days`)
+  - Blocked target drilldowns include `24h (5m)` and `Daily` trend toggle
+- Blocked target drilldowns include `Blocked Ports (Daily Aggregate)` table:
+    - all observed blocked `port/proto` values (not top-only)
+    - totals are summed from flow `num_connections`
+    - aggregation follows selected daily range (`7d/30d/90d/180d/365d`)
+    - includes `Collapse/Expand` toggle to hide/show port table quickly during analysis
+  - Blocked target drilldowns include `Blocked Hostnames` table (when enabled):
+    - shows `hostname`, `outbound`, `inbound`, `total`
+    - `rolling_24h_only`: table uses rolling 24h 5m snapshots
+    - `rolling_24h_plus_daily`: table uses retained daily host rollups by selected day range
+    - `daily_only`: table uses daily host rollups by selected day range (no rolling 24h host snapshot storage)
+    - host keys prefer workload `hostname` over workload `name` to avoid collisions across similarly named workloads
+
+### Trend View / Report
+
+- `GET /trends` is a live auto-refreshing summary+trend page
+- `GET /executive` is an executive summary page focused on outcomes vs risk signals
+- Report/trend pages include:
+  - VEN trend charts (`24h (5m)` and `Daily`)
+  - Policy growth trend charts (`Daily`): total rulesets and total rules (when enabled)
+  - Blocked trend charts per target in collapsible groups
+  - Enforcement mode trend charts in a collapsible group
+  - Click any chart to open a larger expanded view
+  - Y-axis auto-scales to rounded place-value bands (for example 2800-2900 for values around 2808) instead of always starting at zero
+  - Refresh metadata (next refresh + data staleness)
+  - Day-range filters (`7d`, `30d`, `90d`, `180d`, `365d`) for daily trend lines
+
+### Traffic And Data Settings
+
+Use `/settings` to manage traffic/data controls:
+
+1. Add target rows
+2. Choose target `kind` (`auto`, `label_group`, `label`, `all`)
+3. Save targets (writes `config.json`)
+4. Click **Refresh Now** to apply immediately
+5. Set daily blocked history retention days (saved to `config.json`)
+6. If enabling `rules_metrics_enabled`, policy totals populate on the next collector cycle (5 minutes) unless you click **Refresh Now**.
+7. To force policy totals immediately without a full cycle, click **Refresh Policy Metrics** in Settings.
+8. Use blocked anomaly alert controls to reduce noise:
+   - Global floor: `Blocked Alert Minimum Latest 5m Value`
+   - Per-target override: `Alert On/Off` and `Min latest` in each target row
+
+### Hosting Settings
+
+Use `/settings` to manage network exposure controls:
+- Set `Server Bind Address` (`:18443`, `0.0.0.0:18443`, etc.)
+- Set `Public Base URL` used in webhook/drilldown links
+- Set optional `Timezone` for daily bucket boundaries and daily chart labels (`America/Chicago`, etc.)
+- Restart service after bind-address changes
+
+### API Credentials
+
+Use `/settings` to rotate API credentials without app downtime:
+- Update `PCE URL`, `Org ID`, `API Key`, and optionally `API Secret`
+- Save credentials to apply on the next outbound API request (no restart required)
+- Secret is write-only in UI; UI only indicates whether a secret is currently set
+- Direct `config.json` edits are also detected and reloaded automatically before outbound API calls
+
+### Alerting Settings
+
+Use `/settings` to manage webhook alerting:
+- Enable/disable webhook
+- Choose provider (`generic`, `slack`, `teams`)
+- Set webhook URL
+- Optional Slack fields: channel, username, icon emoji
+- Optional Teams field: title prefix
+- Send test webhooks (tests every enabled webhook configuration)
+- Optional separate webhook section for blocked end-of-day reconcile summaries (`daily_summary_webhook_*`)
+- Daily summary webhook sends blocked reconcile totals by target and does not include tampering counts
+- Daily summary webhook is sent automatically after previous-day blocked reconciliation completes
+- `Send Daily Summary Now` sends the same blocked summary payload on demand for the previous local-day window
+
+## API Endpoints
+
+- `GET /api/stats`:
+  - Dashboard aggregate stats JSON
+- `GET /api/drilldown?metric=<metric>`:
+  - Drilldown list for a metric
+  - metrics: `ven_warning`, `ven_error`, `ven_suspended`, `mode_idle`, `mode_visibility_only`, `mode_selective`, `mode_full`, `mode_unmanaged`, `tampering`
+  - additional daily policy metrics (when enabled): `policy_rulesets`, `policy_rules`, `policy_ruleset` (requires `target=<ruleset name>`)
+  - for `metric=blocked_target`, optional flags:
+    - `include_ports=1`: include persisted daily blocked port/proto aggregates
+    - `include_live_ports=1`: accepted for compatibility; ignored (drilldown uses persisted history only)
+- for `metric=blocked_target` response (when enabled/configured):
+    - `blocked_host_metrics_enabled`
+    - `blocked_host_retention_mode`
+    - `blocked_hosts_24h`: rolling 24h hostname aggregates (inbound/outbound); if snapshots are empty on first run, drilldown performs a live 24h fallback query
+    - `blocked_hosts_daily`: daily hostname snapshots (when retention mode includes daily)
+    - `trend_daily_5m_captured`: daily points representing captured 24h(5m) sums (overlay line for daily blocked chart)
+- `GET /api/export/drilldown.csv?metric=<metric>[&target=<target>]`:
+  - Export drilldown list + trend points (`24h (5m)` and `Daily` when available) to CSV
+- `GET /api/config/targets`:
+  - Current configured traffic targets
+  - Current configured traffic source exclusions
+  - Current `history_days`
+  - Current blocked moving-average and anomaly settings
+  - Current `timezone`
+  - Current `bind_address` and `public_base_url`
+- `PUT /api/config/targets`:
+  - Save traffic/data settings
+  - body: `{ "traffic_targets": [{"name":"...","kind":"...","blocked_alert_enabled":true,"blocked_alert_min_latest":0}], "traffic_source_exclusions": [{"name":"LG-SCANNERS","kind":"auto"}], "history_days": 365, "blocked_port_daily_enabled": true, "blocked_port_store_backend": "sqlite", "blocked_rolling_dedupe_backend": "sqlite", "blocked_host_metrics_enabled": false, "blocked_host_retention_mode": "rolling_24h_plus_daily", "rules_metrics_enabled": false, "diagnostics_enabled": false, "blocked_ma_window": 12, "blocked_anomaly_pct": 50, "blocked_alert_min_latest": 0, "blocked_anomaly_baseline": "daily", "blocked_anomaly_days": 7, "blocked_anomaly_min_pct": 70, "ven_ma_window": 12, "ven_anomaly_pct": 50, "ven_anomaly_baseline": "5m", "ven_anomaly_days": 7, "ven_anomaly_min_pct": 70, "tampering_ma_window": 12, "tampering_anomaly_pct": 50, "tampering_anomaly_baseline": "daily", "tampering_anomaly_days": 7, "tampering_anomaly_min_pct": 70, "tampering_daily_anomaly_pct": 50, "timezone": "America/Chicago", "bind_address": "0.0.0.0:18443", "public_base_url": "https://illumio-dashboard.internal" }`
+- `POST /api/refresh`:
+  - Trigger immediate collection cycle
+- `POST /api/refresh/policy-metrics`:
+  - Force-refresh latest policy totals immediately (rulesets/rules), persist current day snapshot, and update current in-memory stats
+- `POST /api/reconcile/blocked-history`:
+  - Trigger asynchronous full blocked-history reconciliation over stored day keys
+  - If a reconcile run is already in progress, request is ignored and response indicates current state
+- `GET /api/reconcile/blocked-history/status`:
+  - Returns current reconcile state and last run summary:
+    - running flag
+    - trigger reason
+    - start/finish timestamps
+    - day/update/failure counts
+    - startup-skip reason and completion marker metadata
+- `POST /api/reconcile/tampering-history`:
+  - Trigger asynchronous full tampering-history reconciliation over stored prior day keys
+  - If a reconcile run is already in progress, request is ignored and response indicates current state
+- `GET /api/reconcile/tampering-history/status`:
+  - Returns current tampering reconcile state and last run summary (days/updated/failed, startup-skip reason, completion marker timestamp)
+- `GET /api/config/alerts`:
+  - Read alerting/webhook settings (anomaly webhook + daily reconcile summary webhook)
+- `PUT /api/config/alerts`:
+  - Save alerting/webhook settings (anomaly webhook + daily reconcile summary webhook)
+- `GET /api/config/credentials`:
+  - Read current PCE/API credentials (`api_secret_set` is returned, secret value is never returned)
+- `PUT /api/config/credentials`:
+  - Rotate PCE/API credentials at runtime (applies on next outbound API call)
+  - body: `{ "pce_url": "...", "org_id": "1", "api_key": "...", "api_secret": "..." }`
+- `POST /api/webhook/test`:
+  - Sends test webhook events for all enabled webhook configs (anomaly webhook and/or daily reconcile summary webhook)
+- `POST /api/webhook/daily-summary/send`:
+  - Sends blocked daily reconcile summary immediately for the previous local-day window using current stored daily blocked totals
+- `GET /api/anomalies/history`:
+  - Returns persisted anomaly trigger/resolved transitions
+  - Includes blocked target, VEN warning/error, and tampering anomaly transitions
+  - Query params: `days` (default `7`), `limit` (default `200`)
+- `GET /api/diagnostics/perf`:
+  - Disabled by default; requires `diagnostics_enabled=true`
+  - Returns recent route latency summaries (avg/p50/p95/max), plus SQLite file size and row counts when SQLite backend is active
+- `GET /api/export/report.csv`:
+  - Export current summary, lists, and trend data to CSV (Excel-compatible)
+- `GET /report`:
+  - Render printable report view with summary and trend charts
+- `GET /trends`:
+  - Live summary+trend view (same layout as report) with auto-refresh every 5 minutes
+  - Includes collapsible anomaly outcomes section
+- `GET /executive`:
+  - Executive summary view with:
+    - protection outcomes (blocked value/volume metrics)
+    - risk signals (anomalies, VEN warning/error, tampering, pipeline health)
+    - business value ranking by target (24h, selected period totals, contribution share, risk context)
+    - narrative summary generator with copy/download for status updates
+    - action queue with direct operational guidance
+    - period selector (`7d/30d/90d`) for KPI and delta framing
+  - Board-ready mode:
+    - `/executive?board=1` for one-page board layout
+    - `/executive?board=1&autoprint=1` to open print dialog automatically
+
+## Build and Test
+
+### Rebuild all binaries
+
+```bash
+./scripts/rebuild-binaries.sh
+```
+
+### Upload binaries to a GitHub release
+
+Binaries are intentionally ignored in git and uploaded as release assets.
+
+```bash
+./scripts/upload-release-assets.sh v1.1.1
+```
+
+This rebuilds Linux/Windows/macOS binaries and uploads them to the specified tag (`--clobber` overwrite behavior).
+
+### Standard tests
+
+```bash
+go test ./...
+go test -race ./...
+```
+
+### Live integration test
+
+Uses credentials from `config.json` and calls PCE APIs directly:
+
+```bash
+go test -run TestLiveIntegrationFromConfig -v -count=1
+```
+
+## Operational Notes
+
+- Collector interval: 5 minutes
+- API request budgeting:
+  - Global token-bucket limiter governs all PCE requests.
+  - Default cap is `450 RPM` (configurable with `api_max_rpm`).
+  - On HTTP `429`, collector honors `Retry-After` when present, applies adaptive throttle-down, then gradually recovers.
+  - During heavy-cycle pressure, blocked enrichment is prioritized:
+    - blocked totals first
+    - blocked port/proto next
+    - blocked hostname enrichment last
+  - Cycle usage is logged with `[API-RATE]` entries (requests, average RPM, current/target RPM).
+- Lightweight server-side request timing logs are enabled:
+  - logs requests slower than `200ms`
+  - also logs any request with HTTP status `>=400`
+  - format: `[HTTP] route=... name=... method=... status=... dur=... bytes=...`
+- Rolling mode in this fork:
+  - Startup performs a 24-hour baseline fetch.
+  - Blocked traffic uses one 24-hour baseline query per target.
+  - New targets added later also get a one-time 24-hour baseline on first successful scan.
+  - Then each refresh fetches only a 5-minute window and updates rolling counters.
+  - During warmup (<24h since target baseline), UI shows dual blocked columns:
+    - `Past 24h Baseline`
+    - `Past Xm (5m agg)` where `X` grows over time
+  - After warmup reaches 24h, each target consolidates to a single rolling 24h value.
+  - If a blocked query appears to hit max results cap, target warning indicates possible truncation.
+  - JSON backend files:
+    - `rolling_state.json` (schema-versioned rolling state)
+    - `blocked_daily_history.json`
+    - `blocked_port_daily_history.json`
+    - `ven_daily_history.json`
+    - `alert_state.json`
+    - `anomaly_history.jsonl`
+  - SQLite backend file:
+    - `metrics.db` (rolling state, blocked/VEN daily history, blocked port daily + 5m snapshots, blocked host daily + 5m snapshots, alert state, anomaly history)
+  - On startup, legacy local state files are auto-migrated into the shared data directory if destination files are absent.
+  - Retention is pruned based on `history_days`.
+  - Blocked-history reconcile behavior:
+    - startup auto-check performs reconcile for targets missing completion marker
+    - previously reconciled targets are skipped using persisted per-target markers
+    - when target set changes, startup reconcile runs only for newly added/changed targets
+    - manual full reconcile is available from Settings and `POST /api/reconcile/blocked-history`
+  - Tampering-history reconcile behavior:
+    - startup auto-check reconciles stored prior-day tampering snapshots missing completion marker
+    - previously reconciled tampering day keys are skipped using persisted day markers
+    - manual reconcile is available from Settings and `POST /api/reconcile/tampering-history`
+- HTTP basic auth is used for PCE API calls
+- `config.json` is written with file mode `0600`
+- For async traffic queries, result count is read from job status and falls back to results download endpoints if needed
+- Runtime logs are written to `illumiomonitoringdashboard.log` in the process working directory (and mirrored to stdout)
+
+## Troubleshooting
+
+- `socket: operation not permitted`:
+  - Environment/network policy is blocking outbound PCE access
+- Blocked target shows warning:
+  - Target name may not exist in current PCE policy scope
+  - Verify target `name` and `kind`
+- Empty drilldown list:
+  - Metric may be healthy (no matching entities in latest cycle)
+
+## Project Layout
+
+- `main.go`: backend, API collectors, config APIs, drilldown API
+- `index.html`: dashboard UI and target editor
+- `details.html`: drilldown UI
+- `report.html`: printable report UI (PDF export target)
+- `static/ui-common.js`: shared UI helpers (theme, staleness/refresh text, metric tooltip mappings)
+- `integration_live_test.go`: live API integration test
+- `scripts/rebuild-binaries.sh`: multi-platform build script
+- `config.json`: runtime configuration
+- `blocked_daily_history.json`: persisted daily blocked totals per target (JSON backend)
+- `blocked_port_daily_history.json`: persisted daily blocked totals per target per `port/proto` (JSON backend)
+- `ven_daily_history.json`: persisted daily VEN warning/error/tampering max values (JSON backend)
+- `rolling_state.json`: persisted rolling state (JSON backend)
+- `alert_state.json`: persisted alert transition state (JSON backend)
+- `anomaly_history.jsonl`: persisted anomaly transition events (JSON backend)
+- `metrics.db`: SQLite backend file containing persisted history/state when `blocked_port_store_backend=sqlite`
