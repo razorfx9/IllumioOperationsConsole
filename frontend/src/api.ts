@@ -1,6 +1,6 @@
 import type {
   AppSettings, AppState, CommandDescriptor, JobStatus, MonitoringAnomaly, MonitoringDrilldown,
-  MonitoringDrilldownRequest, MonitoringSettingsUpdate, MonitoringState, RunRequest,
+  MonitoringDrilldownRequest, MonitoringInventory, MonitoringSettingsUpdate, MonitoringState, RunRequest,
 } from './types'
 import { mockBackend } from './mock'
 
@@ -24,6 +24,8 @@ export const api = {
   setMonitoringProfile: (name: string): Promise<void> => app().SetMonitoringProfile(name),
   saveMonitoringSettings: (update: MonitoringSettingsUpdate): Promise<void> => app().SaveMonitoringSettings(update),
   refreshMonitoring: (): Promise<void> => app().RefreshMonitoring(),
+  getMonitoringInventory: (): Promise<MonitoringInventory> => app().GetMonitoringInventory(),
+  refreshMonitoringInventory: (policyVersion: string): Promise<MonitoringInventory> => app().RefreshMonitoringInventory(policyVersion),
   getMonitoringDrilldown: (request: MonitoringDrilldownRequest): Promise<MonitoringDrilldown> => app().GetMonitoringDrilldown(request),
   getMonitoringAnomalies: (days: number, limit: number): Promise<MonitoringAnomaly[]> => app().GetMonitoringAnomalies(days, limit),
   refreshMonitoringPolicy: (): Promise<void> => app().RefreshMonitoringPolicy(),

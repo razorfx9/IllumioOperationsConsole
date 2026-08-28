@@ -1,4 +1,4 @@
-import type { AppSettings, AppState, CommandDescriptor, JobStatus, MonitoringDrilldownRequest, MonitoringSettings, MonitoringState, RunRequest } from './types'
+import type { AppSettings, AppState, CommandDescriptor, JobStatus, MonitoringDrilldownRequest, MonitoringInventory, MonitoringSettings, MonitoringState, RunRequest } from './types'
 
 const commands: CommandDescriptor[] = [
   {
@@ -71,6 +71,21 @@ let monitoringState: MonitoringState = {
   },
 }
 
+const monitoringInventory: MonitoringInventory = {
+  profile: 'production', policyVersion: 'active', status: 'ready', message: 'Inventory loaded', lastUpdated: new Date().toISOString(),
+  workloads: [
+    { href: '/orgs/1/workloads/1', name: 'payments-api-01', hostname: 'payments-api-01.example.net', labels: [{ href: '/orgs/1/labels/1', key: 'app', value: 'Payments' }, { href: '/orgs/1/labels/2', key: 'env', value: 'Production' }], ipAddresses: ['10.24.8.16'], os: 'Microsoft Windows Server 2022', managed: true, lifecycleAt: '2025-11-18T14:06:00Z', lifecycleKind: 'paired', rulesetCount: 7, rulesetNames: ['Payments Core', 'Production Baseline'] },
+    { href: '/orgs/1/workloads/2', name: 'legacy-db-record', hostname: 'legacy-db-01', labels: [{ href: '/orgs/1/labels/3', key: 'app', value: 'Legacy DB' }], ipAddresses: ['10.24.9.21', '10.24.9.22'], os: 'Linux', managed: false, lifecycleAt: '2026-01-04T09:32:00Z', lifecycleKind: 'created', rulesetCount: 2, rulesetNames: ['Database Access'] },
+  ],
+  categories: [
+    { key: 'labels', name: 'Labels', count: 36, status: { success: true }, items: [{ href: '/orgs/1/labels/1', name: 'Payments', type: 'Labels', details: { key: 'app', value: 'Payments' } }] },
+    { key: 'label_groups', name: 'Label Groups', count: 8, status: { success: true }, items: [{ href: '/orgs/1/sec_policy/active/label_groups/1', name: 'Production Apps', type: 'Label Groups' }] },
+    { key: 'services', name: 'Services', count: 42, status: { success: true }, items: [{ href: '/orgs/1/sec_policy/active/services/1', name: 'HTTPS', type: 'Services' }] },
+    { key: 'ip_lists', name: 'IP Lists', count: 11, status: { success: true }, items: [] },
+    { key: 'rule_sets', name: 'Rule Sets', count: 84, status: { success: true }, items: [{ href: '/orgs/1/sec_policy/active/rule_sets/1', name: 'Payments Core', type: 'Rule Sets' }] },
+  ],
+}
+
 const state = (): AppState => ({
   version: '1.0.0',
 	paths: { rootDir: 'D:\\Portable\\Illumio Operations Console', dataDir: 'D:\\Portable\\Illumio Operations Console\\data', configFile: 'data\\config\\pce.yaml', runsDir: 'data\\runs' },
@@ -105,6 +120,8 @@ export const mockBackend = {
   SetMonitoringProfile: async (name: string) => { monitoringState = { ...monitoringState, activeProfile: name, status: 'switching' } },
   SaveMonitoringSettings: async (update: { settings: MonitoringSettings }) => { monitoringState = { ...monitoringState, settings: update.settings } },
   RefreshMonitoring: async () => undefined,
+  GetMonitoringInventory: async () => monitoringInventory,
+  RefreshMonitoringInventory: async () => monitoringInventory,
   GetMonitoringDrilldown: async (request: MonitoringDrilldownRequest) => ({
     metric: request.metric, target: request.target, title: request.target || request.metric.replaceAll('_', ' '), count: 3,
     items: ['workload-01', 'workload-02', 'workload-03'],

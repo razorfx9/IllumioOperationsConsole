@@ -7,12 +7,12 @@ import { Bar, Doughnut, Line } from 'react-chartjs-2'
 import { api } from './api'
 import type {
   MonitoringAnomaly, MonitoringDrilldown, MonitoringDrilldownRequest, MonitoringSettings,
-  MonitoringState, PCEProfile, TrendPoint,
+  MonitoringInventory, MonitoringInventoryCategory, MonitoringState, PCEProfile, TrendPoint,
 } from './types'
 
 ChartJS.register(ArcElement, BarElement, CategoryScale, Filler, Legend, LinearScale, LineElement, PointElement, Tooltip)
 
-type View = 'dashboard' | 'trends' | 'executive' | 'settings'
+type View = 'dashboard' | 'trends' | 'executive' | 'inventory' | 'settings'
 
 const amber = '#ff9f1c'
 const amberHot = '#ffbd52'
@@ -67,7 +67,7 @@ export function Monitoring({ profiles, onOpenProfiles, onError }: { profiles: PC
           <div><div className="eyebrow">ACTIVE MONITORING CHANNEL</div><b>{state.activeProfile || 'NO PROFILE SELECTED'}</b><small>{profile ? `${profile.fqdn}:${profile.port} / ORG ${profile.org}` : state.message || 'Configuration required'}</small></div>
         </div>
         <nav className="monitor-nav" aria-label="Monitoring views">
-          {(['dashboard', 'trends', 'executive', 'settings'] as View[]).map((name, index) => <button key={name} className={view === name ? 'active' : ''} onClick={() => setView(name)}><span>0{index + 1}</span>{name.toUpperCase()}</button>)}
+          {(['dashboard', 'trends', 'executive', 'inventory', 'settings'] as View[]).map((name, index) => <button key={name} className={view === name ? 'active' : ''} onClick={() => setView(name)}><span>0{index + 1}</span>{name.toUpperCase()}</button>)}
         </nav>
         <div className="monitor-controls">
           <label><span>PCE PROFILE</span><select aria-label="Monitoring PCE profile" value={state.activeProfile} onChange={(event) => run(() => api.setMonitoringProfile(event.target.value), 'PROFILE SWITCH INITIATED')}>
@@ -93,6 +93,7 @@ export function Monitoring({ profiles, onOpenProfiles, onError }: { profiles: PC
       {state.status !== 'config_required' && view === 'dashboard' && <Dashboard state={state} onOpen={(request) => { sessionStorage.setItem('monitor-drilldown', JSON.stringify(request)); setView('trends') }} />}
       {state.status !== 'config_required' && view === 'trends' && <Trends state={state} onError={onError} />}
       {state.status !== 'config_required' && view === 'executive' && <Executive state={state} onRun={run} />}
+      {state.status !== 'config_required' && view === 'inventory' && <Inventory state={state} onError={onError} />}
       {state.status !== 'config_required' && view === 'settings' && <Settings state={state} onRun={run} onError={onError} />}
     </main>
   )
@@ -194,6 +195,91 @@ function Executive({ state, onRun }: { state: MonitoringState; onRun(action: () 
   )
 }
 
+function Inventory({ state, onError }: { state: MonitoringState; onError(message: string): void }) {
+  const [inventory, setInventory] = useState<MonitoringInventory | null>(null)
+  const [policyVersion, setPolicyVersion] = useState<'active' | 'draft'>('active')
+  const [selection, setSelection] = useState('workloads')
+  const [query, setQuery] = useState('')
+  const [page, setPage] = useState(1)
+  const [loading, setLoading] = useState(false)
+
+  const pull = async (version = policyVersion) => {
+    setLoading(true)
+    try {
+      const next = await api.refreshMonitoringInventory(version)
+      setInventory(next)
+    } catch (reason) {
+      onError(normalizeError(reason))
+      try { setInventory(await api.getMonitoringInventory()) } catch { /* retain the last visible result */ }
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    let active = true
+    api.getMonitoringInventory().then((current) => {
+      if (!active) return
+      const reusable = current.profile.toLowerCase() === state.activeProfile.toLowerCase() &&
+        current.policyVersion === policyVersion && (current.status === 'ready' || current.status === 'partial')
+      if (reusable) setInventory(current)
+      else void pull(policyVersion)
+    }).catch((reason) => { if (active) onError(normalizeError(reason)) })
+    return () => { active = false }
+    // Inventory is isolated by selected PCE profile; re-opened views reuse the
+    // last successful in-memory snapshot until the operator requests a pull.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.activeProfile])
+
+  useEffect(() => { setPage(1) }, [selection, query])
+  const categories = inventory?.categories ?? []
+  const selectedCategory = categories.find((category) => category.key === selection)
+  const lowered = query.trim().toLowerCase()
+  const workloads = (inventory?.workloads ?? []).filter((workload) => !lowered || [workload.name, workload.hostname, workload.os, workload.ipAddresses.join(' '), workload.labels.map((label) => `${label.key} ${label.value}`).join(' '), workload.rulesetNames?.join(' ')].join(' ').toLowerCase().includes(lowered))
+  const objects = (selectedCategory?.items ?? []).filter((item) => !lowered || [item.name, item.description, item.type, Object.entries(item.details ?? {}).flat().join(' ')].join(' ').toLowerCase().includes(lowered))
+  const pageSize = 50
+  const resultCount = selection === 'workloads' ? workloads.length : objects.length
+  const pageCount = Math.max(1, Math.ceil(resultCount / pageSize))
+  const safePage = Math.min(page, pageCount)
+  const visibleWorkloads = workloads.slice((safePage - 1) * pageSize, safePage * pageSize)
+  const visibleObjects = objects.slice((safePage - 1) * pageSize, safePage * pageSize)
+
+  const changePolicyVersion = (version: 'active' | 'draft') => {
+    setPolicyVersion(version)
+    setInventory(null)
+    setSelection('workloads')
+    void pull(version)
+  }
+
+  return (
+    <section className="monitor-page inventory-page">
+      <div className="section-title"><span>04</span><div><div className="eyebrow">PCE OBJECT CATALOG</div><h2>Inventory</h2></div><div className="section-actions inventory-actions"><label>POLICY VERSION<select aria-label="Inventory policy version" value={policyVersion} disabled={loading} onChange={(event) => changePolicyVersion(event.target.value as 'active' | 'draft')}><option value="active">ACTIVE</option><option value="draft">DRAFT</option></select></label><button className="primary" disabled={loading || state.status === 'paused'} onClick={() => void pull()}>{loading ? 'PULLING FROM PCE...' : 'PULL INVENTORY'}</button></div></div>
+      <div className={`inventory-banner ${inventory?.status ?? 'idle'}`}><b>{(inventory?.status ?? 'idle').toUpperCase()}</b><span>{inventory?.message ?? 'Preparing inventory channel'}</span><time>UPDATED {formatTimestamp(inventory?.lastUpdated)}</time></div>
+      <div className="inventory-layout">
+        <aside className="inventory-categories panel-frame" aria-label="Inventory object types">
+          <button className={selection === 'workloads' ? 'active' : ''} onClick={() => setSelection('workloads')}><span>WORKLOADS</span><b>{number(inventory?.workloads?.length ?? 0)}</b><i>{inventory?.workloads?.length || inventory?.status === 'ready' || inventory?.status === 'partial' ? 'AVAILABLE' : 'AWAITING PULL'}</i></button>
+          {categories.map((category) => <button key={category.key} className={selection === category.key ? 'active' : ''} onClick={() => setSelection(category.key)}><span>{category.name.toUpperCase()}</span><b>{number(category.count)}</b><i className={category.status.success ? 'ok' : 'error'}>{category.status.success ? 'AVAILABLE' : 'UNAVAILABLE'}</i></button>)}
+        </aside>
+        <div className="inventory-results panel-frame">
+          <div className="inventory-results-head"><div><div className="eyebrow">{selection === 'workloads' ? 'COMPUTE INVENTORY' : 'POLICY / ADMIN OBJECTS'}</div><h3>{selection === 'workloads' ? 'Workloads' : selectedCategory?.name ?? 'Select an object type'}</h3></div><label>FILTER<input aria-label="Filter inventory" value={query} placeholder="NAME, LABEL, IP, OS, RULE SET..." onChange={(event) => setQuery(event.target.value)} /></label><b>{number(resultCount)} RECORDS</b></div>
+          {selection === 'workloads' ? <WorkloadInventoryTable workloads={visibleWorkloads} /> : <ObjectInventoryTable category={selectedCategory} objects={visibleObjects} />}
+          <div className="inventory-pagination"><span>SHOWING {resultCount ? (safePage - 1) * pageSize + 1 : 0}-{Math.min(safePage * pageSize, resultCount)} OF {resultCount}</span><div><button disabled={safePage <= 1} onClick={() => setPage((current) => Math.max(1, current - 1))}>PREV</button><b>PAGE {safePage} / {pageCount}</b><button disabled={safePage >= pageCount} onClick={() => setPage((current) => Math.min(pageCount, current + 1))}>NEXT</button></div></div>
+        </div>
+      </div>
+      <div className="inventory-footnote">RULE-SET ASSOCIATION COUNTS UNIQUE {policyVersion.toUpperCase()} RULE SETS WHOSE LABEL-BASED SCOPE MATCHES THE WORKLOAD. LABEL GROUPS ARE EXPANDED BEFORE MATCHING.</div>
+    </section>
+  )
+}
+
+function WorkloadInventoryTable({ workloads }: { workloads: MonitoringInventory['workloads'] }) {
+  return <div className="inventory-table-wrap"><table className="inventory-table"><thead><tr><th>NAME</th><th>HOSTNAME</th><th>LABELS</th><th>IP ADDRESS(S)</th><th>OS</th><th>PAIRED / CREATED</th><th>RULE SETS</th></tr></thead><tbody>{workloads.map((workload) => <tr key={workload.href || `${workload.hostname}:${workload.name}`}><td><strong>{workload.name || '—'}</strong><small>{workload.managed ? `MANAGED / ${readable(workload.enforcementMode)}` : 'UNMANAGED'}</small></td><td>{workload.hostname || '—'}</td><td><div className="inventory-labels">{workload.labels.length ? workload.labels.map((label) => <span key={label.href || `${label.key}:${label.value}`}><i>{label.key || 'label'}</i>{label.value || label.href}</span>) : <em>NO LABELS</em>}</div></td><td><div className="inventory-addresses">{workload.ipAddresses.length ? workload.ipAddresses.map((address) => <code key={address}>{address}</code>) : '—'}</div></td><td>{workload.os || '—'}</td><td><span className={`lifecycle ${workload.lifecycleKind}`}>{workload.lifecycleKind.toUpperCase()}</span>{formatTimestamp(workload.lifecycleAt)}</td><td><strong className="ruleset-count" title={workload.rulesetNames?.join('\n') || 'No matching label-scoped rule sets'}>{number(workload.rulesetCount)}</strong><small>{workload.rulesetCount === 1 ? 'RULE SET' : 'RULE SETS'}</small></td></tr>)}{workloads.length === 0 && <tr><td colSpan={7} className="empty-state">NO WORKLOADS MATCH THE CURRENT FILTER</td></tr>}</tbody></table></div>
+}
+
+function ObjectInventoryTable({ category, objects }: { category?: MonitoringInventoryCategory; objects: MonitoringInventoryCategory['items'] }) {
+  if (category && !category.status.success) return <div className="inventory-category-error"><b>COLLECTION UNAVAILABLE</b><span>{category.status.error || 'The PCE did not return this object type.'}</span></div>
+  return <div className="inventory-table-wrap"><table className="inventory-table object-table"><thead><tr><th>NAME</th><th>TYPE</th><th>DESCRIPTION</th><th>DETAILS</th><th>CREATED</th><th>UPDATED</th></tr></thead><tbody>{objects.map((item) => <tr key={item.href || `${item.type}:${item.name}`}><td><strong>{item.name}</strong><small>{item.href}</small></td><td>{item.type}</td><td>{item.description || '—'}</td><td>{Object.entries(item.details ?? {}).map(([key, value]) => <span className="object-detail" key={key}>{readable(key)}: <b>{value}</b></span>)}</td><td>{formatTimestamp(item.createdAt)}</td><td>{formatTimestamp(item.updatedAt)}</td></tr>)}{objects.length === 0 && <tr><td colSpan={6} className="empty-state">NO OBJECTS MATCH THE CURRENT FILTER</td></tr>}</tbody></table></div>
+}
+
 function Settings({ state, onRun, onError }: { state: MonitoringState; onRun(action: () => Promise<unknown>, message: string): void; onError(message: string): void }) {
   const [settings, setSettings] = useState<MonitoringSettings>(state.settings)
   const [targets, setTargets] = useState(formatTargets(state.settings.trafficTargets))
@@ -212,7 +298,7 @@ function Settings({ state, onRun, onError }: { state: MonitoringState; onRun(act
   }
   return (
     <section className="monitor-page settings-page">
-      <div className="section-title"><span>04</span><div><div className="eyebrow">COLLECTOR ADMINISTRATION</div><h2>Monitoring settings</h2></div><button className="primary" onClick={save}>SAVE PROFILE SETTINGS</button></div>
+      <div className="section-title"><span>05</span><div><div className="eyebrow">COLLECTOR ADMINISTRATION</div><h2>Monitoring settings</h2></div><button className="primary" onClick={save}>SAVE PROFILE SETTINGS</button></div>
       <div className="settings-grid">
         <Panel number="01" title="TARGETS & EXCLUSIONS"><SettingsText label="TRAFFIC TARGETS" help="One per line: name | kind. Kind may be auto, label_group, label, workload, or ip_list." value={targets} onChange={setTargets} /><SettingsText label="SOURCE EXCLUSIONS" help="Optional. Uses the same name | kind format." value={exclusions} onChange={setExclusions} /></Panel>
         <Panel number="02" title="RETENTION & API"><div className="settings-fields">

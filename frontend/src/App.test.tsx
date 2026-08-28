@@ -81,6 +81,12 @@ describe('Workloader Terminal', () => {
         }, blockedReconcile: { running: false }, tamperingReconcile: { running: false },
       }),
       SetMonitoringProfile: vi.fn(), SaveMonitoringSettings: vi.fn(), RefreshMonitoring: vi.fn(), GetMonitoringDrilldown: vi.fn(),
+      GetMonitoringInventory: vi.fn().mockResolvedValue({
+        profile: 'lab', policyVersion: 'active', status: 'ready', message: 'Inventory loaded', lastUpdated: '2026-07-26T18:00:00Z',
+        workloads: [{ href: '/orgs/1/workloads/1', name: 'payments-api', hostname: 'payments-01', labels: [{ href: '/orgs/1/labels/1', key: 'app', value: 'Payments' }], ipAddresses: ['10.20.30.40'], os: 'Windows Server 2022', managed: true, lifecycleAt: '2025-02-03T04:05:06Z', lifecycleKind: 'paired', rulesetCount: 2, rulesetNames: ['Application scope', 'Production group'] }],
+        categories: [{ key: 'rule_sets', name: 'Rule Sets', count: 10, status: { success: true }, items: [{ href: '/orgs/1/sec_policy/active/rule_sets/1', name: 'Application scope', type: 'Rule Sets' }] }],
+      }),
+      RefreshMonitoringInventory: vi.fn(),
       GetMonitoringAnomalies: vi.fn().mockResolvedValue([]), RefreshMonitoringPolicy: vi.fn(), StartMonitoringBlockedReconcile: vi.fn(),
       StartMonitoringTamperingReconcile: vi.fn(), TestMonitoringWebhooks: vi.fn(), ExportMonitoringReportCSV: vi.fn(),
       ExportMonitoringDrilldownCSV: vi.fn(), SaveMonitoringNarrative: vi.fn(),
@@ -144,6 +150,22 @@ describe('Workloader Terminal', () => {
     await waitFor(() => expect(backend.SaveSettings).toHaveBeenCalledWith(expect.objectContaining({ activeModule: 'monitoring' })))
     fireEvent.click(screen.getByRole('button', { name: /01 WORKLOADER/ }))
     expect(await screen.findByRole('heading', { name: 'WORKLOADER TERMINAL' })).toBeInTheDocument()
+  })
+
+  it('opens inventory with workload lifecycle, labels, addresses, and rule-set associations', async () => {
+    render(<App />)
+    fireEvent.click(await screen.findByRole('button', { name: /02 MONITORING/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /04 INVENTORY/ }))
+    expect(await screen.findByRole('heading', { name: 'Inventory' })).toBeInTheDocument()
+    expect(screen.getByRole('columnheader', { name: 'NAME' })).toBeInTheDocument()
+    expect(screen.getByRole('columnheader', { name: 'PAIRED / CREATED' })).toBeInTheDocument()
+    expect(screen.getByText('payments-api')).toBeInTheDocument()
+    expect(screen.getByText('10.20.30.40')).toBeInTheDocument()
+    expect(screen.getByText('Payments')).toBeInTheDocument()
+    expect(screen.getByText('PAIRED')).toBeInTheDocument()
+    expect(screen.getByText('2')).toBeInTheDocument()
+    expect(backend.GetMonitoringInventory).toHaveBeenCalledTimes(1)
+    expect(backend.RefreshMonitoringInventory).not.toHaveBeenCalled()
   })
 
   it('adds a PCE with an existing API key without requiring email and sends port 8443', async () => {

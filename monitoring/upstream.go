@@ -4733,7 +4733,9 @@ func getPolicySnapshot(baseURL string) (int, int, map[string]int, error) {
 		rulesetCounts[name] = count
 		totalRulesFromRulesets += count
 	}
-	rulesetsCount := len(rulesetCounts)
+	// Count the collection itself so duplicate display names cannot collapse two
+	// distinct rule sets in the dashboard total.
+	rulesetsCount := len(rulesetsRaw)
 	rulesTotal := totalRulesFromRulesets
 	if rulesTotal == 0 {
 		if n, err := countCollectionWithFallback(baseURL, []string{
@@ -4783,53 +4785,7 @@ func fetchCollectionWithFallback(baseURL string, paths []string) ([]map[string]i
 }
 
 func fetchCollectionEndpoint(endpoint string) ([]map[string]interface{}, error) {
-	const pageSize = 500
-	const maxPages = 500
-	out := make([]map[string]interface{}, 0, pageSize)
-	seen := make(map[string]struct{}, pageSize)
-	for page := 0; page < maxPages; page++ {
-		u, err := url.Parse(endpoint)
-		if err != nil {
-			return nil, err
-		}
-		q := u.Query()
-		q.Set("max_results", strconv.Itoa(pageSize))
-		q.Set("skip", strconv.Itoa(page*pageSize))
-		u.RawQuery = q.Encode()
-		batch, err := fetchCollectionPage(u.String())
-		if err != nil {
-			if page == 0 {
-				return nil, err
-			}
-			return out, nil
-		}
-		if len(batch) == 0 {
-			break
-		}
-		newCount := 0
-		for _, rec := range batch {
-			key := strings.TrimSpace(mapString(rec, "href"))
-			if key == "" {
-				key = strings.TrimSpace(mapString(rec, "name"))
-			}
-			if key == "" {
-				key = strings.TrimSpace(mapString(rec, "id"))
-			}
-			if key == "" {
-				key = fmt.Sprintf("page=%d,index=%d", page, newCount)
-			}
-			if _, exists := seen[key]; exists {
-				continue
-			}
-			seen[key] = struct{}{}
-			out = append(out, rec)
-			newCount++
-		}
-		if len(batch) < pageSize || newCount == 0 {
-			break
-		}
-	}
-	return out, nil
+	return fetchCompleteCollection(endpoint)
 }
 
 func countCollectionWithFallback(baseURL string, paths []string) (int, error) {
@@ -4848,51 +4804,11 @@ func countCollectionWithFallback(baseURL string, paths []string) (int, error) {
 }
 
 func countCollectionEndpoint(endpoint string) (int, error) {
-	const pageSize = 500
-	const maxPages = 500
-	seen := make(map[string]struct{}, pageSize)
-	for page := 0; page < maxPages; page++ {
-		u, err := url.Parse(endpoint)
-		if err != nil {
-			return 0, err
-		}
-		q := u.Query()
-		q.Set("max_results", strconv.Itoa(pageSize))
-		q.Set("skip", strconv.Itoa(page*pageSize))
-		u.RawQuery = q.Encode()
-		batch, err := fetchCollectionPage(u.String())
-		if err != nil {
-			if page == 0 {
-				return 0, err
-			}
-			return len(seen), nil
-		}
-		if len(batch) == 0 {
-			break
-		}
-		newCount := 0
-		for _, rec := range batch {
-			key := strings.TrimSpace(mapString(rec, "href"))
-			if key == "" {
-				key = strings.TrimSpace(mapString(rec, "name"))
-			}
-			if key == "" {
-				key = strings.TrimSpace(mapString(rec, "id"))
-			}
-			if key == "" {
-				key = fmt.Sprintf("page=%d,index=%d", page, newCount)
-			}
-			if _, exists := seen[key]; exists {
-				continue
-			}
-			seen[key] = struct{}{}
-			newCount++
-		}
-		if len(batch) < pageSize || newCount == 0 {
-			break
-		}
+	rows, err := fetchCompleteCollection(endpoint)
+	if err != nil {
+		return 0, err
 	}
-	return len(seen), nil
+	return len(rows), nil
 }
 
 func stringFromMap(m map[string]interface{}, keys ...string) string {

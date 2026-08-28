@@ -26,6 +26,14 @@ func (a *App) RefreshMonitoring() {
 	a.monitor.Refresh()
 }
 
+func (a *App) GetMonitoringInventory() monitoring.InventoryState {
+	return a.monitor.Inventory()
+}
+
+func (a *App) RefreshMonitoringInventory(policyVersion string) (monitoring.InventoryState, error) {
+	return a.monitor.RefreshInventory(policyVersion)
+}
+
 func (a *App) GetMonitoringDrilldown(request monitoring.DrilldownRequest) (monitoring.DrilldownResponse, error) {
 	return a.monitor.Drilldown(request)
 }

@@ -23,6 +23,7 @@ import (
 )
 
 const collectionInterval = 5 * time.Minute
+const monitoringSettingsSchemaVersion = 2
 
 // Credentials are resolved inside Go from Workloader's encrypted profile
 // vault. They are deliberately absent from all Wails-facing state types.
@@ -50,6 +51,7 @@ type CredentialResolver interface {
 }
 
 type Settings struct {
+	SchemaVersion                int             `json:"schemaVersion"`
 	TrafficTargets               []TrafficTarget `json:"trafficTargets"`
 	SourceExclusions             []TrafficTarget `json:"sourceExclusions"`
 	HistoryDays                  int             `json:"historyDays"`
@@ -172,6 +174,8 @@ type Service struct {
 	trigger       chan struct{}
 	cycleCancel   context.CancelFunc
 	collectMu     sync.Mutex
+	inventoryMu   sync.RWMutex
+	inventory     InventoryState
 	logFile       *os.File
 }
 
@@ -194,7 +198,8 @@ func NewService(dataRoot string, resolver CredentialResolver, emit func(string, 
 	log.SetOutput(io.MultiWriter(os.Stderr, logFile))
 	s := &Service{
 		rootDir: root, resolver: resolver, emit: emit, trigger: make(chan struct{}, 1),
-		state: State{Status: "initializing", Settings: defaultSettings()}, engineDirty: true, logFile: logFile,
+		state: State{Status: "initializing", Settings: defaultSettings()}, engineDirty: true,
+		inventory: InventoryState{Status: "idle", Message: "Open Inventory to retrieve PCE objects"}, logFile: logFile,
 	}
 	selected, _ := s.loadSelection()
 	if strings.TrimSpace(selected) == "" {
@@ -270,8 +275,10 @@ func (s *Service) SetProfile(name string) error {
 	s.state.Message = "Loading isolated monitoring history"
 	s.state.LastRun = nil
 	s.state.NextRun = nil
+	s.state.Refreshing = false
 	s.engineDirty = true
 	s.mu.Unlock()
+	s.clearInventory(name)
 	s.emitState("monitoring:status")
 	s.signal()
 	return nil
@@ -293,7 +300,9 @@ func (s *Service) InvalidateProfile(name string) {
 	s.engineDirty = true
 	s.state.Status = "switching"
 	s.state.Message = "Reloading updated profile credentials"
+	s.state.Refreshing = false
 	s.mu.Unlock()
+	s.clearInventory(name)
 	s.signal()
 }
 
@@ -544,27 +553,10 @@ func (s *Service) collect() {
 		return
 	}
 	if dirty {
-		settings, loadErr := s.loadProfileSettings(profile)
-		if loadErr != nil {
-			s.setStatus("error", loadErr.Error(), false)
-			return
-		}
-		secrets, secretErr := s.resolver.LoadMonitoringSecrets(profile)
-		if secretErr != nil {
-			s.setStatus("error", secretErr.Error(), false)
-			return
-		}
-		settings.WebhookURLSet = secrets.WebhookURL != ""
-		settings.DailySummaryWebhookURLSet = secrets.DailySummaryWebhookURL != ""
-		if err := initializeEngine(credentials, settings, secrets, s.profileDir(profile)); err != nil {
+		if err := s.ensureEngine(profile, credentials); err != nil {
 			s.setStatus("error", err.Error(), false)
 			return
 		}
-		s.mu.Lock()
-		s.engineProfile = profile
-		s.engineDirty = false
-		s.state.Settings = settings
-		s.mu.Unlock()
 	}
 	cycleCtx, cancel := context.WithCancel(s.ctx)
 	s.mu.Lock()
@@ -576,9 +568,9 @@ func (s *Service) collect() {
 	setAPIRequestContext(cycleCtx)
 	s.emitState("monitoring:status")
 	runCollectionCycle()
-	cancel()
+	wasCancelled := finishCollectionContext(cycleCtx, cancel)
 	setAPIRequestContext(s.ctx)
-	if cycleCtx.Err() != nil && s.ctx.Err() == nil {
+	if wasCancelled && s.ctx.Err() == nil {
 		return
 	}
 	now := time.Now().UTC()
@@ -596,6 +588,37 @@ func (s *Service) collect() {
 	s.cycleCancel = nil
 	s.mu.Unlock()
 	s.emitState("monitoring:stats")
+}
+
+func finishCollectionContext(cycleCtx context.Context, cancel context.CancelFunc) bool {
+	wasCancelled := cycleCtx.Err() != nil
+	cancel()
+	return wasCancelled
+}
+
+// ensureEngine loads the selected profile's isolated settings, encrypted
+// monitoring secrets, API client, and history. Callers serialize this with
+// collectMu because the imported dashboard engine owns package-level state.
+func (s *Service) ensureEngine(profile string, credentials Credentials) error {
+	settings, err := s.loadProfileSettings(profile)
+	if err != nil {
+		return err
+	}
+	secrets, err := s.resolver.LoadMonitoringSecrets(profile)
+	if err != nil {
+		return fmt.Errorf("load encrypted monitoring settings: %w", err)
+	}
+	settings.WebhookURLSet = strings.TrimSpace(secrets.WebhookURL) != ""
+	settings.DailySummaryWebhookURLSet = strings.TrimSpace(secrets.DailySummaryWebhookURL) != ""
+	if err := initializeEngine(credentials, settings, secrets, s.profileDir(profile)); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.state.Settings = settings
+	s.engineProfile = profile
+	s.engineDirty = false
+	s.mu.Unlock()
+	return nil
 }
 
 func (s *Service) setStatus(status, message string, refreshing bool) {
@@ -644,10 +667,39 @@ func (s *Service) saveSelection(profile string) error {
 func (s *Service) loadProfileSettings(profile string) (Settings, error) {
 	settings := defaultSettings()
 	path := filepath.Join(s.profileDir(profile), "settings.json")
-	if err := readJSONFile(path, &settings); err != nil && !errors.Is(err, os.ErrNotExist) {
+	content, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return Settings{}, fmt.Errorf("load monitoring settings: %w", err)
 	}
-	return normalizeSettings(settings)
+	migrated := false
+	if err == nil {
+		if unmarshalErr := json.Unmarshal(content, &settings); unmarshalErr != nil {
+			return Settings{}, fmt.Errorf("decode settings.json: %w", unmarshalErr)
+		}
+		var metadata struct {
+			SchemaVersion int `json:"schemaVersion"`
+		}
+		if unmarshalErr := json.Unmarshal(content, &metadata); unmarshalErr != nil {
+			return Settings{}, fmt.Errorf("decode settings schema: %w", unmarshalErr)
+		}
+		if metadata.SchemaVersion < monitoringSettingsSchemaVersion {
+			// v1 stored the upstream opt-in default (false), which made the
+			// dashboard report zero policy objects on otherwise healthy PCEs.
+			settings.RulesMetricsEnabled = true
+			settings.SchemaVersion = monitoringSettingsSchemaVersion
+			migrated = true
+		}
+	}
+	settings, err = normalizeSettings(settings)
+	if err != nil {
+		return Settings{}, err
+	}
+	if migrated {
+		if err := s.saveProfileSettings(profile, settings); err != nil {
+			return Settings{}, fmt.Errorf("persist monitoring settings migration: %w", err)
+		}
+	}
+	return settings, nil
 }
 
 func (s *Service) saveProfileSettings(profile string, settings Settings) error {
@@ -656,6 +708,7 @@ func (s *Service) saveProfileSettings(profile string, settings Settings) error {
 
 func defaultSettings() Settings {
 	return Settings{
+		SchemaVersion:  monitoringSettingsSchemaVersion,
 		TrafficTargets: []TrafficTarget{{Name: "LG-E-PROD-ENVS", Kind: "auto"}, {Name: "LG-E-NONPROD-ENVS", Kind: "auto"}},
 		HistoryDays:    365, APIMaxRPM: 450, BlockedPortDailyEnabled: true,
 		BlockedRollingDedupeBackend: "sqlite", BlockedHostRetentionMode: "rolling_24h_plus_daily",
@@ -664,11 +717,12 @@ func defaultSettings() Settings {
 		VENMAWindow: 12, VENAnomalyPct: 50, VENAnomalyBaseline: "5m", VENAnomalyDays: 7, VENAnomalyMinCoveragePct: 70,
 		TamperingMAWindow: 12, TamperingAnomalyPct: 50, TamperingAnomalyBaseline: "daily", TamperingAnomalyDays: 7,
 		TamperingAnomalyMinPct: 70, TamperingDailyAnomalyPct: 50,
-		WebhookProvider: "generic", DailySummaryWebhookProvider: "generic",
+		RulesMetricsEnabled: true, WebhookProvider: "generic", DailySummaryWebhookProvider: "generic",
 	}
 }
 
 func normalizeSettings(settings Settings) (Settings, error) {
+	settings.SchemaVersion = monitoringSettingsSchemaVersion
 	settings.TrafficTargets = sanitizeTargets(settings.TrafficTargets)
 	if len(settings.TrafficTargets) == 0 {
 		return Settings{}, errors.New("at least one monitoring traffic target is required")

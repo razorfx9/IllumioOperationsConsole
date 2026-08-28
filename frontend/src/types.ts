@@ -148,6 +148,7 @@ export interface MonitoringStats {
   timestamp: string
 }
 export interface MonitoringSettings {
+	schemaVersion?: number
   trafficTargets: MonitoringTrafficTarget[]
   sourceExclusions: MonitoringTrafficTarget[]
   historyDays: number
@@ -228,4 +229,49 @@ export interface MonitoringSettingsUpdate {
   clearWebhookUrl?: boolean
   dailySummaryWebhookUrl?: string
   clearDailySummaryWebhookUrl?: boolean
+}
+
+export interface MonitoringInventoryLabel {
+  href: string
+  key: string
+  value: string
+}
+export interface MonitoringInventoryWorkload {
+  href: string
+  name: string
+  hostname: string
+  labels: MonitoringInventoryLabel[]
+  ipAddresses: string[]
+  os: string
+  managed: boolean
+  lifecycleAt?: string
+  lifecycleKind: 'paired' | 'created'
+  rulesetCount: number
+  rulesetNames?: string[]
+  enforcementMode?: string
+}
+export interface MonitoringInventoryObject {
+  href: string
+  name: string
+  description?: string
+  type: string
+  createdAt?: string
+  updatedAt?: string
+  details?: Record<string, string>
+}
+export interface MonitoringInventoryCategory {
+  key: string
+  name: string
+  count: number
+  status: MonitoringFetchStatus
+  items: MonitoringInventoryObject[]
+}
+export interface MonitoringInventory {
+  profile: string
+  policyVersion: 'active' | 'draft' | string
+  status: string
+  message?: string
+  lastUpdated?: string
+  workloads: MonitoringInventoryWorkload[]
+  categories: MonitoringInventoryCategory[]
 }

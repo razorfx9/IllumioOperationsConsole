@@ -1,9 +1,13 @@
 package monitoring
 
 import (
+	"context"
 	"crypto/tls"
+	"encoding/json"
+	"fmt"
 	"io/fs"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -141,5 +145,145 @@ func TestWorkloaderPauseOnlyMatchesActiveProfile(t *testing.T) {
 	service.PauseForWorkloader([]string{"lab"}, false)
 	if service.State().Status == "paused" {
 		t.Fatal("monitoring did not resume after Workloader completion")
+	}
+}
+
+func TestRulesMetricsEnabledByDefaultAndMigratedFromV1(t *testing.T) {
+	if !defaultSettings().RulesMetricsEnabled {
+		t.Fatal("new profiles must collect rule-set metrics by default")
+	}
+	service, err := NewService(t.TempDir(), testResolver(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(service.Shutdown)
+	legacy := defaultSettings()
+	legacy.SchemaVersion = 1
+	legacy.RulesMetricsEnabled = false
+	if err := service.saveProfileSettings("lab", legacy); err != nil {
+		t.Fatal(err)
+	}
+	migrated, err := service.loadProfileSettings("lab")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if migrated.SchemaVersion != monitoringSettingsSchemaVersion || !migrated.RulesMetricsEnabled {
+		t.Fatalf("legacy policy settings were not migrated: %#v", migrated)
+	}
+}
+
+func TestCollectorOwnCleanupIsNotTreatedAsExternalCancellation(t *testing.T) {
+	cycleContext, cancel := context.WithCancel(context.Background())
+	if finishCollectionContext(cycleContext, cancel) {
+		t.Fatal("a successful collection was mistaken for an externally cancelled cycle")
+	}
+	if cycleContext.Err() == nil {
+		t.Fatal("collection context was not cleaned up")
+	}
+
+	externalContext, externalCancel := context.WithCancel(context.Background())
+	externalCancel()
+	if !finishCollectionContext(externalContext, externalCancel) {
+		t.Fatal("an externally cancelled collection was not detected")
+	}
+}
+
+func TestInventoryWorkloadFieldsAndRulesetScopeAssociations(t *testing.T) {
+	app := "/orgs/1/labels/app"
+	env := "/orgs/1/labels/env"
+	group := "/orgs/1/sec_policy/active/label_groups/prod"
+	groupRows := []map[string]interface{}{{
+		"href":   group,
+		"labels": []interface{}{map[string]interface{}{"href": env}},
+	}}
+	ruleSets := []map[string]interface{}{
+		{"name": "Application scope", "scopes": []interface{}{[]interface{}{map[string]interface{}{"label": map[string]interface{}{"href": app}}}}},
+		{"name": "Production group", "scopes": []interface{}{[]interface{}{map[string]interface{}{"label_group": map[string]interface{}{"href": group}}}}},
+		{"name": "Other scope", "scopes": []interface{}{[]interface{}{map[string]interface{}{"label": map[string]interface{}{"href": "/orgs/1/labels/other"}}}}},
+	}
+	rows := []map[string]interface{}{{
+		"href": "/orgs/1/workloads/1", "name": "payments-api", "hostname": "payments-01",
+		"managed": true, "created_at": "2025-01-01T00:00:00Z", "os_detail": "Windows Server 2022",
+		"agent":      map[string]interface{}{"status": map[string]interface{}{"managed_since": "2025-02-03T04:05:06Z"}, "config": map[string]interface{}{"mode": "full"}},
+		"labels":     []interface{}{map[string]interface{}{"href": app, "key": "app", "value": "Payments"}, map[string]interface{}{"href": env, "key": "env", "value": "Production"}},
+		"interfaces": []interface{}{map[string]interface{}{"address": "10.20.30.40"}, map[string]interface{}{"address": "10.20.30.41"}},
+	}}
+	workloads := inventoryWorkloads(rows, ruleSets, buildLabelGroupIndex(groupRows))
+	if len(workloads) != 1 {
+		t.Fatalf("workload count = %d", len(workloads))
+	}
+	workload := workloads[0]
+	if workload.Hostname != "payments-01" || workload.OS != "Windows Server 2022" || !workload.Managed {
+		t.Fatalf("unexpected workload identity: %#v", workload)
+	}
+	if workload.LifecycleKind != "paired" || workload.LifecycleAt != "2025-02-03T04:05:06Z" {
+		t.Fatalf("unexpected paired lifecycle: %#v", workload)
+	}
+	if workload.RulesetCount != 2 || strings.Join(workload.RulesetNames, ",") != "Application scope,Production group" {
+		t.Fatalf("unexpected rule-set association: %#v", workload.RulesetNames)
+	}
+	if strings.Join(workload.IPAddresses, ",") != "10.20.30.40,10.20.30.41" {
+		t.Fatalf("unexpected addresses: %#v", workload.IPAddresses)
+	}
+}
+
+func TestFetchCompleteCollectionUsesAsyncWithoutSkip(t *testing.T) {
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.URL.Query().Has("skip") {
+			t.Errorf("unsupported skip query was sent: %s", request.URL.RawQuery)
+		}
+		switch request.URL.Path {
+		case "/objects":
+			if request.Header.Get("Prefer") == "respond-async" {
+				writer.Header().Set("Location", server.URL+"/jobs/1")
+				writer.WriteHeader(http.StatusAccepted)
+				return
+			}
+			rows := make([]map[string]interface{}, inventoryPageSize)
+			for index := range rows {
+				rows[index] = map[string]interface{}{"href": fmt.Sprintf("/objects/%d", index)}
+			}
+			_ = json.NewEncoder(writer).Encode(rows)
+		case "/jobs/1":
+			_ = json.NewEncoder(writer).Encode(map[string]interface{}{"status": "done", "result": map[string]interface{}{"href": server.URL + "/data/1"}})
+		case "/data/1":
+			rows := make([]map[string]interface{}, inventoryPageSize+2)
+			for index := range rows {
+				rows[index] = map[string]interface{}{"href": fmt.Sprintf("/objects/%d", index)}
+			}
+			_ = json.NewEncoder(writer).Encode(rows)
+		default:
+			http.NotFound(writer, request)
+		}
+	}))
+	defer server.Close()
+
+	oldClient := httpClient
+	oldLimiter := apiRateLimiter
+	configMutex.Lock()
+	oldConfig := config
+	config.PCEURL = server.URL
+	config.APIKey = "api_test"
+	config.APISecret = "secret_test"
+	configMutex.Unlock()
+	httpClient = server.Client()
+	apiRateLimiter = newAPIRateController(5000, minimumAPIRPMOnThrottle, defaultAPIBurst)
+	setAPIRequestContext(context.Background())
+	t.Cleanup(func() {
+		httpClient = oldClient
+		apiRateLimiter = oldLimiter
+		configMutex.Lock()
+		config = oldConfig
+		configMutex.Unlock()
+		setAPIRequestContext(context.Background())
+	})
+
+	rows, err := fetchCompleteCollection(server.URL + "/objects")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != inventoryPageSize+2 {
+		t.Fatalf("complete async collection count = %d", len(rows))
 	}
 }

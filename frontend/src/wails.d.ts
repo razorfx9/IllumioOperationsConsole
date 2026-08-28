@@ -1,6 +1,6 @@
 import type {
   AppSettings, AppState, CommandDescriptor, JobStatus, MonitoringAnomaly, MonitoringDrilldown,
-  MonitoringDrilldownRequest, MonitoringSettingsUpdate, MonitoringState, RunRequest,
+  MonitoringDrilldownRequest, MonitoringInventory, MonitoringSettingsUpdate, MonitoringState, RunRequest,
 } from './types'
 
 declare global {
@@ -25,6 +25,8 @@ declare global {
           SetMonitoringProfile(name: string): Promise<void>
           SaveMonitoringSettings(update: MonitoringSettingsUpdate): Promise<void>
           RefreshMonitoring(): Promise<void>
+          GetMonitoringInventory(): Promise<MonitoringInventory>
+          RefreshMonitoringInventory(policyVersion: string): Promise<MonitoringInventory>
           GetMonitoringDrilldown(request: MonitoringDrilldownRequest): Promise<MonitoringDrilldown>
           GetMonitoringAnomalies(days: number, limit: number): Promise<MonitoringAnomaly[]>
           RefreshMonitoringPolicy(): Promise<void>

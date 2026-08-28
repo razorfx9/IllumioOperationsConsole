@@ -8,6 +8,8 @@ $projectRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $releaseRoot = [IO.Path]::GetFullPath((Join-Path $projectRoot 'release'))
 $packageRoot = [IO.Path]::GetFullPath((Join-Path $projectRoot 'build\release-package'))
 $bundleName = 'Illumio-Operations-Console-1.0.0-windows-x64'
+$releaseTag = 'operations-console-v1.0.0'
+$expectedRuntimeExeSha256 = '5453D483F34635062EFA0AC43BE98FFB62A10542821361AE3A759DDD96629430'
 $stage = [IO.Path]::GetFullPath((Join-Path $packageRoot $bundleName))
 $archive = [IO.Path]::GetFullPath((Join-Path $releaseRoot ($bundleName + '.zip')))
 $runtimeSourcePath = [IO.Path]::GetFullPath((Join-Path $projectRoot $RuntimeSource))
@@ -32,6 +34,10 @@ Assert-ChildPath $archive $releaseRoot
 if (-not (Test-Path -LiteralPath $runtimeExe -PathType Leaf)) {
     throw "Fixed WebView2 runtime is incomplete: $runtimeExe was not found"
 }
+$runtimeHash = (Get-FileHash -LiteralPath $runtimeExe -Algorithm SHA256).Hash
+if ($runtimeHash -ne $expectedRuntimeExeSha256) {
+    throw "Fixed WebView2 runtime hash mismatch: expected $expectedRuntimeExeSha256, got $runtimeHash"
+}
 
 New-Item -ItemType Directory -Force -Path $releaseRoot | Out-Null
 New-Item -ItemType Directory -Force -Path $packageRoot | Out-Null
@@ -47,9 +53,9 @@ Push-Location $projectRoot
 try {
 	$localWails = Join-Path $projectRoot '.tools\wails.exe'
 	if (Test-Path -LiteralPath $localWails -PathType Leaf) {
-		& $localWails build -clean -m -trimpath -webview2 error -o IllumioOperationsConsole.exe -ldflags '-X github.com/razorfx9/IllumioOperationsConsole/utils.Version=1.0.0 -X github.com/razorfx9/IllumioOperationsConsole/utils.Commit=operations-console-v1'
+		& $localWails build -clean -m -trimpath -webview2 error -o IllumioOperationsConsole.exe -ldflags "-X github.com/razorfx9/IllumioOperationsConsole/utils.Version=1.0.0 -X github.com/razorfx9/IllumioOperationsConsole/utils.Commit=$releaseTag"
 	} else {
-		& go run github.com/wailsapp/wails/v2/cmd/wails build -clean -m -trimpath -webview2 error -o IllumioOperationsConsole.exe -ldflags '-X github.com/razorfx9/IllumioOperationsConsole/utils.Version=1.0.0 -X github.com/razorfx9/IllumioOperationsConsole/utils.Commit=operations-console-v1'
+		& go run github.com/wailsapp/wails/v2/cmd/wails@v2.13.0 build -clean -m -trimpath -webview2 error -o IllumioOperationsConsole.exe -ldflags "-X github.com/razorfx9/IllumioOperationsConsole/utils.Version=1.0.0 -X github.com/razorfx9/IllumioOperationsConsole/utils.Commit=$releaseTag"
 	}
     if ($LASTEXITCODE -ne 0) { throw "Wails build failed with exit code $LASTEXITCODE" }
 } finally {
@@ -73,6 +79,12 @@ Copy-Item -LiteralPath (Join-Path $projectRoot 'packaging\BUILDING.txt') -Destin
 Copy-Item -LiteralPath (Join-Path $projectRoot 'PROVENANCE.md') -Destination $stage
 Copy-Item -LiteralPath (Join-Path $projectRoot 'LICENSE') -Destination (Join-Path $stage 'LICENSES\Illumio-Operations-Console-Apache-2.0.txt')
 Set-Content -LiteralPath (Join-Path $stage 'data\config\pce.yaml') -Value "{}" -Encoding ascii
+
+$forbiddenPortableFiles = @('vault.dat', 'settings.json', 'metrics.db', 'monitoring.log')
+$unexpectedPortableData = Get-ChildItem -LiteralPath (Join-Path $stage 'data') -Recurse -File | Where-Object { $forbiddenPortableFiles -contains $_.Name }
+if ($unexpectedPortableData) {
+    throw "Clean portable package contains state or secrets: $($unexpectedPortableData.FullName -join ', ')"
+}
 
 Push-Location $projectRoot
 try {

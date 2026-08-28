@@ -1,6 +1,7 @@
 {
 	"product": "Illumio Operations Console",
   "productVersion": "1.0.0",
+  "releaseTag": "operations-console-v1.0.0",
   "workloaderVersion": "12.1.9",
   "architecture": "windows-x64",
   "wailsVersion": "2.13.0",
@@ -15,5 +16,5 @@
   },
   "portableDataDirectory": "data",
   "signed": false,
-  "buildDate": "2026-07-25"
+  "buildDate": "2026-08-28"
 }

@@ -5,7 +5,7 @@ Illumio Operations Console is a Windows x64 Wails desktop application that combi
 ## Modules
 
 - **Workloader** preserves the command index, multi-PCE target matrix, dry-run and confirmation safeguards, job queue, terminal output, artifacts, and profile manager from Workloader 12.1.9.
-- **Monitoring** runs one background collector while the desktop app is open. It provides VEN health, workload and enforcement posture, tampering, policy metrics, blocked-traffic targets, trends, anomaly history, reconciliation, webhooks, CSV exports, executive narratives, and print/PDF layouts.
+- **Monitoring** runs one background collector while the desktop app is open. It provides VEN health, workload and enforcement posture, tampering, policy metrics, blocked-traffic targets, trends, anomaly history, a read-only workload and policy-object inventory, reconciliation, webhooks, CSV exports, executive narratives, and print/PDF layouts. See the [Inventory API reference](docs/INVENTORY_API_REFERENCE.md) for the official Illumio endpoint mapping.
 
 Monitoring obtains a rolling 24-hour baseline on its first successful collection, then uses five-minute windows. A foreground Workloader job targeting the monitored PCE pauses new monitoring API work until the job completes. No local HTTP server, tray process, or Windows service is used.
 
@@ -34,7 +34,7 @@ Set-Location frontend
 npm.cmd test
 npm.cmd run build
 Set-Location ..
-go run github.com/wailsapp/wails/v2/cmd/wails build -clean -trimpath
+go run github.com/wailsapp/wails/v2/cmd/wails@v2.13.0 build -clean -trimpath
 ```
 
 The release helper creates `release/Illumio-Operations-Console-1.0.0-windows-x64.zip` and bundles a pinned WebView2 Fixed Version runtime. See `packaging/BUILDING.txt`.
